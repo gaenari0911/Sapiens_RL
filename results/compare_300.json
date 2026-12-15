@@ -1,0 +1,156 @@
+{
+  "observed": {
+    "A": {
+      "complete": 53,
+      "cp1": 63,
+      "cp2": 61,
+      "staircase_falls": 2,
+      "aligned": 61,
+      "goal": 56,
+      "third": 55,
+      "post_finish": 0.9464285714285714,
+      "post_falls": 3,
+      "clean_finish": 2,
+      "stairs_walls": 12,
+      "hurdle_walls": 95,
+      "total_walls": 154,
+      "median_s": 54.04
+    },
+    "B": {
+      "complete": 45,
+      "cp1": 64,
+      "cp2": 57,
+      "staircase_falls": 7,
+      "aligned": 56,
+      "goal": 51,
+      "third": 47,
+      "post_finish": 0.8823529411764706,
+      "post_falls": 6,
+      "clean_finish": 1,
+      "stairs_walls": 31,
+      "hurdle_walls": 78,
+      "total_walls": 163,
+      "median_s": 53.52
+    },
+    "C": {
+      "complete": 52,
+      "cp1": 63,
+      "cp2": 59,
+      "staircase_falls": 4,
+      "aligned": 59,
+      "goal": 55,
+      "third": 52,
+      "post_finish": 0.9454545454545454,
+      "post_falls": 2,
+      "clean_finish": 1,
+      "stairs_walls": 22,
+      "hurdle_walls": 82,
+      "total_walls": 140,
+      "median_s": 53.57
+    },
+    "D": {
+      "complete": 52,
+      "cp1": 64,
+      "cp2": 57,
+      "staircase_falls": 7,
+      "aligned": 57,
+      "goal": 56,
+      "third": 55,
+      "post_finish": 0.9285714285714286,
+      "post_falls": 3,
+      "clean_finish": 1,
+      "stairs_walls": 30,
+      "hurdle_walls": 91,
+      "total_walls": 150,
+      "median_s": 54.14
+    },
+    "baseline": {
+      "complete": 42,
+      "cp1": 64,
+      "cp2": 58,
+      "staircase_falls": 6,
+      "aligned": 58,
+      "goal": 48,
+      "third": 46,
+      "post_finish": 0.875,
+      "post_falls": 5,
+      "clean_finish": 0,
+      "stairs_walls": 27,
+      "hurdle_walls": 63,
+      "total_walls": 149,
+      "median_s": 54.72
+    }
+  },
+  "contrasts": {
+    "complete": {
+      "stair": -4.0,
+      "hurdle": 3.0,
+      "interaction": 8
+    },
+    "cp1": {
+      "stair": 1.0,
+      "hurdle": 0.0,
+      "interaction": 0
+    },
+    "cp2": {
+      "stair": -3.0,
+      "hurdle": -1.0,
+      "interaction": 2
+    },
+    "staircase_falls": {
+      "stair": 4.0,
+      "hurdle": 1.0,
+      "interaction": -2
+    },
+    "aligned": {
+      "stair": -3.5,
+      "hurdle": -0.5,
+      "interaction": 3
+    },
+    "goal": {
+      "stair": -2.0,
+      "hurdle": 2.0,
+      "interaction": 6
+    },
+    "third": {
+      "stair": -2.5,
+      "hurdle": 2.5,
+      "interaction": 11
+    },
+    "post_finish": {
+      "stair": -0.040479373567608834,
+      "hurdle": 0.02262223071046604,
+      "interaction": 0.047192513368984
+    },
+    "post_falls": {
+      "stair": 2.0,
+      "hurdle": -2.0,
+      "interaction": -2
+    },
+    "clean_finish": {
+      "stair": -0.5,
+      "hurdle": -0.5,
+      "interaction": 1
+    },
+    "stairs_walls": {
+      "stair": 13.5,
+      "hurdle": 4.5,
+      "interaction": -11
+    },
+    "hurdle_walls": {
+      "stair": -4.0,
+      "hurdle": 0.0,
+      "interaction": 26
+    },
+    "total_walls": {
+      "stair": 9.5,
+      "hurdle": -13.5,
+      "interaction": 1
+    },
+    "median_s": {
+      "stair": 0.02500000000000213,
+      "hurdle": 0.07499999999999929,
+      "interaction": 1.0899999999999963
+    }
+  }
+}

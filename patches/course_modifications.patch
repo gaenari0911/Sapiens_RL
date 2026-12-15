@@ -1,0 +1,412 @@
+diff --git a/mission/pyproject.toml b/mission/pyproject.toml
+index 711e2ad..f64cd31 100644
+--- a/mission/pyproject.toml
++++ b/mission/pyproject.toml
+@@ -9,7 +9,7 @@ description = "Mission-race evaluation course for the ROBOTIS AI Sapiens K1 (cyc
+ requires-python = ">=3.11"
+ # Install into the env that already has cyclo_mjlab + cyclo_mjlab_locomotion
+ # (sh_walk/.venv). onnxruntime runs the pretrained gh-pages policies.
+-dependencies = ["mjlab==1.2.0", "onnxruntime"]
++dependencies = ["mjlab==1.2.0", "onnxruntime", "onnx"]
+ 
+ [tool.setuptools.packages.find]
+ where = ["src"]
+diff --git a/mission/scripts/run_course.py b/mission/scripts/run_course.py
+index afdb8d8..65948f4 100644
+--- a/mission/scripts/run_course.py
++++ b/mission/scripts/run_course.py
+@@ -1,11 +1,13 @@
+ """Run the K1 mission-race course.
+ 
+   python scripts/run_course.py                     # reference follower + viewer
++  python scripts/run_course.py --reference-hurdles high       # start before the red hurdle
+   python scripts/run_course.py --teleop            # drive with the keyboard
+   python scripts/run_course.py --onnx my.onnx      # your exported actor
+   python scripts/run_course.py --checkpoint-file logs/.../model_XXXX.pt
+   python scripts/run_course.py --policy my_policy.py:make_policy
+   python scripts/run_course.py --driver my_driver.py:make_driver
++  python scripts/run_course.py --navigation-onnx navigation.onnx
+   python scripts/run_course.py --no-viewer --runs 16          # headless statistics
+ 
+ Viewer keys: R respawn, Enter new run, Space pause, -/= speed.
+@@ -15,12 +17,16 @@ Results go to the console and logs/course_runs.csv.
+ from __future__ import annotations
+ 
+ import argparse
++import csv
++import hashlib
++import math
+ import os
+ import sys
+ import time
+ from dataclasses import replace
+ from pathlib import Path
+ 
++import numpy as np
+ import torch
+ 
+ import k1_course
+@@ -46,6 +52,9 @@ def main():
+   g = p.add_argument_group("driver (default: reference follower)")
+   g.add_argument("--teleop", action="store_true", help="keyboard driving (K1 Teleop window)")
+   g.add_argument("--driver", default=None, help="custom driver factory 'module:fn' or 'file.py:fn', fn(course, env_id)")
++  g.add_argument("--navigation-onnx", type=Path, help="upper PPO ONNX from export_navigation.py")
++  g.add_argument("--reference-hurdles", choices=("low", "high"),
++                 help="preview the reference follower from just before the selected hurdles")
+   g.add_argument("--speed-scale", type=float, default=1.0, help="reference follower: scale section speeds")
+   g = p.add_argument_group("run")
+   g.add_argument("--no-viewer", action="store_true", help="headless runs + statistics")
+@@ -55,6 +64,7 @@ def main():
+   g.add_argument("--auto-respawn", type=float, default=None, metavar="SEC",
+                  help="respawn automatically after SEC seconds on the ground (headless default 1.0 with --fall respawn)")
+   g.add_argument("--spawn-noise", type=float, default=None, help="spawn xy noise [m] (default 0 viewer, 0.05 headless)")
++  g.add_argument("--seed", type=int, help="simulation seed")
+   g.add_argument("--max-lap-time", type=float, default=600.0)
+   g = p.add_argument_group("course (for experiments; evaluation uses the defaults)")
+   g.add_argument("--L", type=float, default=None, help="loop side length [m]")
+@@ -62,9 +72,16 @@ def main():
+   g.add_argument("--high-hurdle-height", type=float, default=None, help="0 disables")
+   g = p.add_argument_group("output")
+   g.add_argument("--csv", type=Path, default=MISSION_ROOT / "logs/course_runs.csv")
++  g.add_argument("--trace", type=Path, help="headless per-run trajectory and commands, sampled every 0.1 s")
++  g.add_argument("--viewer-label", help="policy label shown in the lower-left viewer overlay")
+   g.add_argument("--quiet", action="store_true")
+   g.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
+   a = p.parse_args()
++  if a.navigation_onnx and (a.teleop or a.driver):
++    p.error("--navigation-onnx cannot be combined with --teleop or --driver")
++  preview = a.reference_hurdles
++  if preview and any((a.teleop, a.driver, a.navigation_onnx, a.onnx, a.checkpoint_file, a.policy)):
++    p.error("--reference-hurdles uses the stock follower and stairs policy")
+   sys.stdout.reconfigure(line_buffering=True)
+ 
+   over = dict(L=a.L, low_hurdle_height=a.low_hurdle_height, high_hurdle_height=a.high_hurdle_height)
+@@ -73,6 +90,8 @@ def main():
+   headless = a.no_viewer
+   if a.teleop and headless:
+     sys.exit("--teleop needs the viewer")
++  if a.trace and not headless:
++    p.error("--trace needs --no-viewer")
+   if not headless and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+     sys.exit("No display found. Use --no-viewer, or run from the desktop session.")
+   num_envs = a.runs if headless else 1
+@@ -84,6 +103,17 @@ def main():
+ 
+   env_cfg = make_course_env_cfg(course, num_envs=num_envs, spawn_noise=noise,
+                                 terminate_on_fall=(fall_mode == "dnf"))
++  if preview:
++    hurdles = course.low_hurdles if preview == "low" else (course.high_hurdle_y,)
++    height = course.low_hurdle_height if preview == "low" else course.high_hurdle_height
++    if not hurdles or height <= 0:
++      p.error("the selected hurdles are disabled on this course")
++    spawn_y = hurdles[0] + 0.65
++    reset_base = env_cfg.events["reset_base"].params
++    reset_base["pose_range"].update(y=(spawn_y, spawn_y), yaw=(-math.pi / 2, -math.pi / 2))
++    reset_base["velocity_range"] = {}
++  if a.seed is not None:
++    env_cfg.seed = a.seed
+   env = ManagerBasedRlEnv(cfg=env_cfg, device=a.device)
+   env = RslRlVecEnvWrapper(env, clip_actions=load_rl_cfg(k1_course.POLICY_TASK_ID).clip_actions)
+ 
+@@ -99,20 +129,29 @@ def main():
+       sys.exit(f"ONNX policy not found: {onnx}\n"
+                "Put your exported actor there, or pass --onnx / --checkpoint-file / --policy "
+                "(see 'Bring your own policy' in README.md).")
+-    policy, policy_name = OnnxPolicy(onnx, a.device), str(onnx)
++    policy, policy_name = OnnxPolicy(onnx, a.device, batch_locomotion=True), str(onnx)
+ 
+   # Referee (scoring).
+-  mode = "teleop" if a.teleop else ("custom" if a.driver else "auto")
++  mode = "navigation" if a.navigation_onnx else ("teleop" if a.teleop else ("custom" if a.driver else "auto"))
+   meta = dict(mode=mode, policy=Path(policy_name).name, L=round(course.L, 3),
+               low_hurdle_h=course.low_hurdle_height, high_hurdle_h=course.high_hurdle_height)
+   referee = Referee(env, course, RefereeCfg(
+     fall_mode=fall_mode, auto_respawn_delay=auto_respawn, max_lap_time=a.max_lap_time,
+     stuck_timeout=40.0 if headless else None, one_shot=headless,
+-  ), csv_path=a.csv, meta=meta, verbose=not a.quiet)
++  ), csv_path=None if preview else a.csv, meta=meta, verbose=not a.quiet)
+ 
+   # Drivers.
+   teleop = None
+-  if a.teleop:
++  if a.navigation_onnx:
++    from k1_course.navigation_policy import NavigationDriver, NavigationOnnxPolicy
++
++    navigation = NavigationOnnxPolicy(a.navigation_onnx, a.device)
++    from k1_course.curriculum import CURRICULUM_CONTRACT, CoursePerception
++
++    view = CoursePerception(env.unwrapped) if navigation.contract == CURRICULUM_CONTRACT else None
++    drivers = [NavigationDriver(env, navigation, i, course, view) for i in range(num_envs)]
++    print(f"[course] navigation actor={a.navigation_onnx}  contract={navigation.contract}")
++  elif a.teleop:
+     teleop = Teleop(on_respawn_key=lambda: referee.request_respawn(0))
+     teleop.start_window()
+     drivers = [teleop]
+@@ -121,17 +160,34 @@ def main():
+     drivers = [make_driver(course, i) for i in range(num_envs)]
+   else:
+     drivers = [CourseFollower(course, speed_scale=a.speed_scale) for _ in range(num_envs)]
+-
+-  ctrl = CourseController(env, policy, referee, drivers)
++    if preview:
++      # Keep the stock final path and speed profile, starting at the preview pose.
++      for driver in drivers:
++        route = driver.tasks[-1]
++        start = int(np.argmin(np.linalg.norm(route.path - (0., spawn_y), axis=1)))
++        route.path = route.path[start:]
++        route.speeds = route.speeds[start:]
++        route.lookahead = route.lookahead[start:]
++        driver.tasks = [route]
++
++  ctrl = CourseController(env, policy, referee, drivers, sync_gait_phase=a.navigation_onnx is not None)
+   print(f"[course] L={course.L:.2f} m  low hurdle={course.low_hurdle_height} m  "
+         f"high hurdle={course.high_hurdle_height} m  step={course.step_height} m")
+-  print(f"[course] driver={mode}  policy={policy_name}  envs={num_envs}  fall={fall_mode}  csv={a.csv}")
++  csv_path = "off (section preview)" if preview else a.csv
++  print(f"[course] driver={mode}  policy={policy_name}  envs={num_envs}  fall={fall_mode}  csv={csv_path}")
+ 
+   if not headless:
+     from k1_course.viewer import CourseViewer
+ 
+     try:
+-      CourseViewer(env, ctrl, referee).run()
++      def extra_hud(i):
++        rows = [("Policy", a.viewer_label)] if a.viewer_label else []
++        if preview:
++          vx, vy, wz = ctrl.last_cmd[i]
++          rows += [("Preview", f"CourseFollower | {preview} hurdles ({height * 100:g} cm)"),
++                   ("vx / vy / yaw rate", f"{vx:.2f} / {vy:.2f} / {wz:.2f}")]
++        return rows
++      CourseViewer(env, ctrl, referee, extra_hud=extra_hud).run()
+     finally:
+       if teleop is not None:
+         teleop.alive = False
+@@ -140,17 +196,48 @@ def main():
+     return
+ 
+   obs = env.get_observations()
+-  limit_steps = int((a.max_lap_time + 120.0) / env.unwrapped.step_dt)
++  duration = {"low": 40., "high": 12.}[preview] if preview else a.max_lap_time + 120.
++  limit_steps = int(duration / env.unwrapped.step_dt)
+   tic = time.time()
++  trace_file = None
++  if a.trace:
++    a.trace.parent.mkdir(parents=True, exist_ok=True)
++    trace_file = a.trace.open("x", newline="")
++    trace = csv.writer(trace_file)
++    trace.writerow(("env", "t", "status", "cp", "x", "y", "z", "yaw", "ball_x", "ball_y",
++                    "vx_cmd", "vy_cmd", "wz_cmd", "wall_hits", "respawns", "reason", "initial_state_sha256"))
++    data = env.unwrapped.sim.data
++    starts = torch.cat((data.qpos.detach(), data.qvel.detach()), dim=-1).cpu().numpy()
++    digests = [hashlib.sha256(row.tobytes()).hexdigest() for row in starts]
++    sample_steps = max(1, round(0.1 / env.unwrapped.step_dt))
++    traced_done = set()
+   with torch.inference_mode():
+     for step in range(limit_steps):
+-      obs, _, _, _ = env.step(ctrl(obs))
++      actions = ctrl(obs)
++      if trace_file and (step % sample_steps == 0 or sum(referee.retired) > len(traced_done)):
++        for s in ctrl.states():
++          i = s.env_id
++          if i in traced_done:
++            continue
++          tm = referee.timers[i]
++          if referee.retired[i]:
++            traced_done.add(i)
++          # A termination-triggered automatic reset is observed by the referee on
++          # the next tick. Its new spawn is outside the scored trajectory.
++          reset_end = referee.retired[i] and s.t == 0 and step > 0
++          pose = (*tm.fail_xy, "", "", "", "") if reset_end else (s.x, s.y, s.z, s.yaw, s.ball_x, s.ball_y)
++          cmd = ("", "", "") if referee.retired[i] else ctrl.last_cmd[i]
++          trace.writerow((i, round(step * env.unwrapped.step_dt, 6), tm.status, tm.checkpoints,
++                          *pose, *cmd, tm.wall_hits, tm.respawns, tm.fail_reason, digests[i] if step == 0 else ""))
++      obs, _, _, _ = env.step(actions)
+       if referee.all_done:
+         break
+       if step % 1500 == 0 and step:
+         print(f"[course] sim {step * env.unwrapped.step_dt:6.0f}s  done {sum(referee.retired)}/{num_envs}  "
+               f"wall {time.time() - tic:5.0f}s")
+   referee.finalize()
++  if trace_file:
++    trace_file.close()
+   print("\n=== course summary ===")
+   print(summarize(referee.results))
+ 
+diff --git a/mission/src/k1_course/controller.py b/mission/src/k1_course/controller.py
+index bd464a4..b93c333 100644
+--- a/mission/src/k1_course/controller.py
++++ b/mission/src/k1_course/controller.py
+@@ -54,20 +54,48 @@ class Driver(Protocol):
+   def command(self, state: CourseState) -> tuple[float, float, float]: ...
+ 
+ 
+-def find_command_slice(env) -> slice | None:
+-  """Where the velocity command sits inside obs["actor"]."""
++def _actor_term_slice(env, term: str, width: int) -> slice | None:
+   om = env.unwrapped.observation_manager
+   start = 0
+   for name, dims in zip(om.active_terms["actor"], om.group_obs_term_dim["actor"]):
+     size = int(np.prod(dims))
+-    if "command" in name:
+-      return slice(start, start + size) if size == 3 else None
++    if term in name:
++      return slice(start, start + size) if size == width else None
+     start += size
+   return None
+ 
+ 
++def find_command_slice(env) -> slice | None:
++  """Where the velocity command sits inside obs["actor"]."""
++  return _actor_term_slice(env, "command", 3)
++
++
++class LocomotionCommand:
++  """Apply a body-frame command to the fixed locomotion actor input."""
++
++  def __init__(self, env, *, sync_gait_phase: bool = False):
++    self.env = env.unwrapped
++    self.term = self.env.command_manager.get_term("base_velocity")
++    self.cmd_slice = find_command_slice(env)
++    self.phase_slice = None
++    if sync_gait_phase:
++      self.phase_slice = _actor_term_slice(env, "gait_phase", 2)
++      if self.cmd_slice is None or self.phase_slice is None:
++        raise ValueError("the locomotion actor needs command and gait phase observations")
++      self.phase_cfg = self.env.observation_manager.get_term_cfg("actor", "gait_phase")
++
++  def apply(self, obs, command: torch.Tensor) -> None:
++    self.term.vel_command_b.copy_(command)
++    self.term.is_standing_env[:] = False
++    self.term.is_heading_env[:] = False
++    if self.cmd_slice is not None:
++      obs["actor"][:, self.cmd_slice] = command
++    if self.phase_slice is not None:
++      obs["actor"][:, self.phase_slice] = self.phase_cfg.func(self.env, **self.phase_cfg.params)
++
++
+ class CourseController:
+-  def __init__(self, env, policy, referee, drivers: list[Driver]):
++  def __init__(self, env, policy, referee, drivers: list[Driver], *, sync_gait_phase: bool = False):
+     self.env, self.u = env, env.unwrapped
+     self.policy, self.referee = policy, referee
+     self.n = self.u.num_envs
+@@ -75,8 +103,9 @@ class CourseController:
+       raise ValueError(f"need one driver per env ({self.n}), got {len(drivers)}")
+     self.drivers = drivers
+     self.dt = self.u.step_dt
+-    self.term = self.u.command_manager.get_term("base_velocity")
+-    self.cmd_slice = find_command_slice(env)
++    self.locomotion_command = LocomotionCommand(env, sync_gait_phase=sync_gait_phase)
++    self.term = self.locomotion_command.term
++    self.cmd_slice = self.locomotion_command.cmd_slice
+     self.robot, self.ball = self.u.scene["robot"], self.u.scene["ball"]
+     self.last_cmd = np.zeros((self.n, 3), dtype=np.float32)
+ 
+@@ -114,11 +143,7 @@ class CourseController:
+     self.last_cmd = cmds
+ 
+     c = torch.as_tensor(cmds, device=self.term.vel_command_b.device)
+-    self.term.vel_command_b[:] = c
+-    self.term.is_standing_env[:] = False
+-    self.term.is_heading_env[:] = False
+-    if self.cmd_slice is not None:
+-      obs["actor"][:, self.cmd_slice] = c
++    self.locomotion_command.apply(obs, c)
+     actions = self.policy(obs)
+     for i in range(self.n):
+       if respawned[i]:
+diff --git a/mission/src/k1_course/policy.py b/mission/src/k1_course/policy.py
+index dccd441..91d0dff 100644
+--- a/mission/src/k1_course/policy.py
++++ b/mission/src/k1_course/policy.py
+@@ -16,6 +16,7 @@ where ``make_policy(env, device)`` returns such a callable.
+ 
+ from __future__ import annotations
+ 
++import hashlib
+ import importlib
+ import importlib.util
+ import sys
+@@ -31,22 +32,75 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
+ POLICY_DIR = PROJECT_ROOT / "policies"
+ DEFAULT_ONNX = POLICY_DIR / "k1_stairs.onnx"
+ 
++ROBOTIS_HASHES = {
++  "12f3752fedbd4c9d3b21d12c1237548d2bf3cf10be8bb5f68503a85d86b7715e",
++  "9412f62431693cbc85a2eda47c0f77511c04a5621bc63c41b074e2abe010d90c",
++}
++
+ PolicyFn = Callable[[object], torch.Tensor]
+ 
+ 
+ class OnnxPolicy:
+   """Inference policy from an exported ONNX actor (obs["actor"] -> actions)."""
+ 
+-  def __init__(self, path: str | Path, device: str):
+-    self.sess = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
++  def __init__(self, path: str | Path, device: str, *, batch_locomotion: bool = False, cpu_threads: int | None = None):
++    self.device = torch.device(device)
++    source = str(path)
++    self.batched_locomotion = False
++    if batch_locomotion:
++      # Only these two verified feed-forward graphs are independent across rows.
++      payload = Path(path).read_bytes()
++      if hashlib.sha256(payload).hexdigest() in ROBOTIS_HASHES:
++        import onnx
++
++        model = onnx.load_model_from_string(payload)
++        for value in (model.graph.input[0], model.graph.output[0]):
++          value.type.tensor_type.shape.dim[0].dim_param = "batch"
++        onnx.checker.check_model(model)
++        source = model.SerializeToString()
++        self.batched_locomotion = True
++
++    self.cuda_stream = None
++    options = ort.SessionOptions()
++    if cpu_threads is not None:
++      options.intra_op_num_threads = cpu_threads
++      options.inter_op_num_threads = cpu_threads
++    providers = ["CPUExecutionProvider"]
++    if self.batched_locomotion and self.device.type == "cuda":
++      if not torch.cuda.is_available() or "CUDAExecutionProvider" not in ort.get_available_providers():
++        raise RuntimeError("Batched CUDA locomotion needs a visible GPU and ORT CUDAExecutionProvider")
++      self.device = torch.device("cuda", self.device.index if self.device.index is not None
++                                 else torch.cuda.current_device())
++      self.cuda_stream = torch.cuda.current_stream(self.device)
++      providers = [("CUDAExecutionProvider", {"device_id": self.device.index,
++                    "user_compute_stream": str(self.cuda_stream.cuda_stream), "use_tf32": "0"})]
++      options.add_session_config_entry("session.disable_cpu_ep_fallback", "1")
++    self.sess = ort.InferenceSession(source, sess_options=options, providers=providers)
++    if self.cuda_stream is not None and self.sess.get_providers()[0] != "CUDAExecutionProvider":
++      raise RuntimeError("ORT failed to activate CUDA for the locomotion model")
+     self.inp = self.sess.get_inputs()[0].name
+-    self.out = self.sess.get_outputs()[0].name
+-    batch = self.sess.get_inputs()[0].shape[0]
+-    self.fixed_batch_1 = batch == 1
+-    self.device = device
++    output = self.sess.get_outputs()[0]
++    self.out = output.name
++    self.out_width = output.shape[-1]
++    self.fixed_batch_1 = self.sess.get_inputs()[0].shape[0] == 1
+ 
+   def __call__(self, obs) -> torch.Tensor:
+-    x = obs["actor"].detach().cpu().numpy().astype(np.float32)
++    tensor = obs["actor"].detach()
++    if self.cuda_stream is not None:
++      current = torch.cuda.current_stream(self.device)
++      x = tensor.to(device=self.device, dtype=torch.float32).contiguous()
++      actions = x.new_empty((len(x), self.out_width))
++      self.cuda_stream.wait_stream(current)
++      binding = self.sess.io_binding()
++      binding.bind_input(self.inp, "cuda", self.device.index, np.float32, tuple(x.shape), x.data_ptr())
++      binding.bind_output(self.out, "cuda", self.device.index, np.float32, tuple(actions.shape), actions.data_ptr())
++      x.record_stream(self.cuda_stream)
++      actions.record_stream(self.cuda_stream)
++      self.sess.run_with_iobinding(binding)
++      current.wait_stream(self.cuda_stream)
++      return actions
++
++    x = tensor.cpu().numpy().astype(np.float32, copy=False)
+     if self.fixed_batch_1:
+       a = np.concatenate([self.sess.run([self.out], {self.inp: x[i:i + 1]})[0] for i in range(len(x))], 0)
+     else:
